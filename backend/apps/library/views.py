@@ -1,5 +1,6 @@
 from datetime import date
 
+from django.db.models import Count, Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -41,7 +42,14 @@ class BookViewSet(viewsets.ModelViewSet):
     permission_action_map = STANDARD_ACTION_MAP
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # Count(..., filter=Q(...)): no other filter/join through "issues"
+        # exists in this queryset (title/category below are Book's own
+        # fields), so this is safe without distinct=True. Replaces
+        # get_available_copies() calling obj.available_copies() — which
+        # itself runs self.issues.filter(...).count() — once per row.
+        qs = super().get_queryset().annotate(
+            issued_out_count=Count("issues", filter=Q(issues__return_date__isnull=True))
+        ).order_by("title")  # annotate() can otherwise leave DRF's pagination warning about default ordering; Book's Meta.ordering is ["title"]
         search = self.request.query_params.get("search")
         if search:
             qs = qs.filter(title__icontains=search)

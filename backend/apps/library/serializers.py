@@ -12,7 +12,14 @@ class BookSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "available_copies", "created_at", "updated_at"]
 
     def get_available_copies(self, obj):
-        return obj.available_copies()
+        # Prefer the annotated count from BookViewSet.get_queryset() (zero
+        # extra queries). Fall back to the model method if this serializer
+        # is ever used against a queryset that didn't apply that
+        # annotation (e.g. a bare Book.objects.get(...) elsewhere).
+        issued_out = getattr(obj, "issued_out_count", None)
+        if issued_out is None:
+            return obj.available_copies()
+        return obj.total_copies - issued_out
 
 
 class BookIssueSerializer(serializers.ModelSerializer):

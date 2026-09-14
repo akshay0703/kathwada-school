@@ -108,10 +108,22 @@ class FeeInvoiceSerializer(serializers.ModelSerializer):
         ]
 
     def get_amount_paid(self, obj):
-        return obj.total_paid()
+        return self._resolve_total_paid(obj)
 
     def get_balance(self, obj):
-        return obj.amount_due - obj.total_paid()
+        return obj.amount_due - self._resolve_total_paid(obj)
+
+    @staticmethod
+    def _resolve_total_paid(obj):
+        # Prefer the annotated sum from FeeInvoiceViewSet.get_queryset()
+        # (one query for the whole page, computed once). Fall back to the
+        # model's own total_paid() if this serializer is ever used against
+        # a queryset that didn't apply that annotation — and either way,
+        # only compute it once per object even though both amount_paid and
+        # balance need the value (previously each called obj.total_paid()
+        # independently, i.e. two aggregate queries per invoice row).
+        annotated = getattr(obj, "total_paid_annotated", None)
+        return annotated if annotated is not None else obj.total_paid()
 
     def validate(self, attrs):
         student = attrs.get("student", getattr(self.instance, "student", None))
@@ -157,7 +169,13 @@ class FeeInvoiceListSerializer(serializers.ModelSerializer):
         ]
 
     def get_amount_paid(self, obj):
-        return obj.total_paid()
+        return self._resolve_total_paid(obj)
 
     def get_balance(self, obj):
-        return obj.amount_due - obj.total_paid()
+        return obj.amount_due - self._resolve_total_paid(obj)
+
+    @staticmethod
+    def _resolve_total_paid(obj):
+        # Same reasoning as FeeInvoiceSerializer._resolve_total_paid above.
+        annotated = getattr(obj, "total_paid_annotated", None)
+        return annotated if annotated is not None else obj.total_paid()

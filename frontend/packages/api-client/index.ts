@@ -43,6 +43,34 @@ async function fetchCsrfToken(): Promise<string> {
   return data.csrfToken;
 }
 
+// In-memory cache — reused across every write until invalidated (by a
+// CSRF-specific 403, or by logout). Avoids the previous "fetch a fresh
+// token before every single write" behavior, which cost one extra
+// sequential network round trip on every Create/Update/Delete action.
+let cachedCsrfToken: string | null = null;
+
+async function getCsrfToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && cachedCsrfToken) return cachedCsrfToken;
+  const token = await fetchCsrfToken();
+  cachedCsrfToken = token;
+  return token;
+}
+
+// True only for DRF SessionAuthentication's specific CSRF-validation
+// failure (raised as PermissionDenied("CSRF Failed: ...") and serialized
+// by apps.common.exceptions.api_exception_handler as {"detail": "CSRF
+// Failed: ..."}), never for an ordinary permission-denied 403 (e.g.
+// HasModulePermission's "You do not have permission to perform this
+// action.") — only the former should trigger a token refresh + retry.
+function isCsrfFailure(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    typeof (body as Record<string, unknown>).detail === "string" &&
+    (body as Record<string, string>).detail.startsWith("CSRF Failed")
+  );
+}
+
 export type CurrentUser = {
   id: number;
   email: string;
@@ -542,14 +570,14 @@ async function fetchWithNetworkErrorHandling(input: RequestInfo, init: RequestIn
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}, isRetryAfterCsrfRefresh = false): Promise<T> {
   const method = (options.method ?? "GET").toUpperCase();
   const isUnsafe = !["GET", "HEAD", "OPTIONS"].includes(method);
 
   const headers = new Headers(options.headers);
   headers.set("Content-Type", "application/json");
   if (isUnsafe) {
-    const csrfToken = await fetchCsrfToken();
+    const csrfToken = await getCsrfToken(isRetryAfterCsrfRefresh);
     headers.set("X-CSRFToken", csrfToken);
   }
 
@@ -569,6 +597,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // response had no JSON body — fall back to statusText
     }
+
+    // The cached CSRF token can go stale (session expired/rotated) without
+    // any action on our part. Rather than making every caller handle that,
+    // refresh the token once and retry the exact same request — but only
+    // once, so a persistently-failing request can't loop forever.
+    if (isUnsafe && !isRetryAfterCsrfRefresh && response.status === 403 && isCsrfFailure(body)) {
+      cachedCsrfToken = null;
+      return request<T>(path, options, true);
+    }
+
     throw new ApiError(response.status, body, detail);
   }
 
@@ -610,11 +648,57 @@ async function requestAbsolute<T>(url: string): Promise<T> {
   return response.json();
 }
 
+// In-memory current-user cache with in-flight de-duplication: every ERP
+// page independently calls api.me() on mount to verify auth (there's no
+// shared React auth context/provider in this app — see
+// frontend/apps/erp/app/layout.tsx), so navigating between modules was
+// re-fetching /auth/me/ on every single navigation even though nothing
+// about the logged-in user had changed. Caching here, inside the
+// api-client, fixes that for every page with zero page-level changes
+// needed. If two components call api.me() before the first request
+// resolves (e.g. two pages mounting in quick succession), they share the
+// same in-flight promise instead of firing two requests.
+let cachedCurrentUser: CurrentUser | null = null;
+let inFlightMeRequest: Promise<CurrentUser> | null = null;
+
+function getCurrentUserCached(): Promise<CurrentUser> {
+  if (cachedCurrentUser) return Promise.resolve(cachedCurrentUser);
+  if (inFlightMeRequest) return inFlightMeRequest;
+  inFlightMeRequest = request<CurrentUser>("/auth/me/")
+    .then((user) => {
+      cachedCurrentUser = user;
+      return user;
+    })
+    .finally(() => {
+      // Only the success path above sets cachedCurrentUser, so a rejected
+      // request (not logged in, session expired, network error) never
+      // caches a failure — the next api.me() call will genuinely retry.
+      inFlightMeRequest = null;
+    });
+  return inFlightMeRequest;
+}
+
 export const api = {
   login: (email: string, password: string) =>
-    request<CurrentUser>("/auth/login/", { method: "POST", body: JSON.stringify({ email, password }) }),
-  logout: () => request<void>("/auth/logout/", { method: "POST" }),
-  me: () => request<CurrentUser>("/auth/me/"),
+    request<CurrentUser>("/auth/login/", { method: "POST", body: JSON.stringify({ email, password }) }).then(
+      (user) => {
+        // Populate the cache immediately with the freshly-authenticated
+        // user, so the very next api.me() call (e.g. the page the user
+        // lands on right after login) doesn't need its own round trip.
+        cachedCurrentUser = user;
+        return user;
+      }
+    ),
+  logout: () =>
+    request<void>("/auth/logout/", { method: "POST" }).finally(() => {
+      // Clear both caches on logout: the user cache obviously shouldn't
+      // survive past the session it belongs to, and any cached CSRF token
+      // is tied to that same now-ended session, so it's safest to drop it
+      // too rather than risk reusing a stale one on the next login.
+      cachedCurrentUser = null;
+      cachedCsrfToken = null;
+    }),
+  me: () => getCurrentUserCached(),
   health: () => request<{ status: string; database: boolean }>("/health/"),
 
   academicYears: {

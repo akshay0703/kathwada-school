@@ -1,3 +1,7 @@
+from decimal import Decimal
+
+from django.db.models import DecimalField, Sum, Value
+from django.db.models.functions import Coalesce
 from rest_framework import viewsets
 
 from apps.accounts.permissions import HasModulePermission
@@ -96,6 +100,19 @@ class FeeInvoiceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = _scope_by_role(FeeInvoiceViewSet.queryset, self.request.user, "student")
+        # Sum("payments__amount") returns NULL in SQL when an invoice has
+        # zero payments — Coalesce(..., 0) matches total_paid()'s existing
+        # `or Decimal("0")` fallback exactly. This queryset has no other
+        # filter/join through "payments" (only student/fee_structure/status
+        # below), so a plain Sum is safe here without needing distinct=True.
+        # Replaces get_amount_paid()/get_balance() each independently
+        # calling obj.total_paid() — i.e. two extra aggregate queries per
+        # invoice row — with one Sum computed for the whole page at once.
+        qs = qs.annotate(
+            total_paid_annotated=Coalesce(
+                Sum("payments__amount"), Value(Decimal("0"), output_field=DecimalField(max_digits=10, decimal_places=2))
+            )
+        ).order_by("-created_at")  # annotate() can otherwise leave DRF's pagination warning about default ordering; FeeInvoice's Meta.ordering is ["-created_at"]
         student_id = self.request.query_params.get("student")
         if student_id:
             qs = qs.filter(student_id=student_id)

@@ -139,7 +139,16 @@ class ClassSectionViewSet(viewsets.ModelViewSet):
     fully succeeding or failing.
     """
 
-    queryset = ClassSection.objects.select_related("school_class", "section", "academic_year", "class_teacher").all()
+    queryset = (
+        ClassSection.objects.select_related("school_class", "section", "academic_year", "class_teacher")
+        # subject_links__subject: the nested `subjects` field on
+        # ClassSectionSerializer (source="subject_links") needs each
+        # link's subject.name/subject.code — without this, every
+        # class-section row triggered its own extra query to fetch its
+        # subject_links, i.e. an N+1 on GET /api/v1/class-sections/.
+        .prefetch_related("subject_links__subject")
+        .all()
+    )
     serializer_class = ClassSectionSerializer
     permission_classes = [HasModulePermission]
     module_key = "classes_sections"

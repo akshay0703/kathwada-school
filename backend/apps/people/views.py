@@ -1,3 +1,4 @@
+from django.db.models import Prefetch
 from rest_framework import filters, viewsets
 
 from apps.accounts.permissions import HasModulePermission
@@ -68,10 +69,31 @@ class StudentViewSet(viewsets.ModelViewSet):
         return StudentSerializer
 
     def get_queryset(self):
+        # Prefetches the exact same filtered/select_related/ordered
+        # queryset get_current_class_section() used to build per-row via
+        # obj.enrollments.filter(...) — calling .filter() on a manager
+        # whose base relation was already prefetch_related'd still issues
+        # a brand new query every time (Django's prefetch cache only
+        # serves an untouched .all()), so this was a real N+1: one extra
+        # query per student on every page of /api/v1/students/. Using
+        # Prefetch(..., to_attr=...) runs that filtered query exactly
+        # once for the whole page and hangs the result off each Student
+        # instance as a plain list, so the serializer method can read it
+        # in Python with zero further queries. Output shape/values are
+        # unchanged — same "most recent active enrollment" business rule,
+        # just computed once instead of N times.
+        active_enrollments_prefetch = Prefetch(
+            "enrollments",
+            queryset=Enrollment.objects.filter(status="active")
+            .select_related("class_section__school_class", "class_section__section", "class_section__academic_year")
+            .order_by("-class_section__academic_year__start_date"),
+            to_attr="active_enrollments_by_recency",
+        )
         qs = Student.objects.all().prefetch_related(
             "enrollments__class_section__school_class",
             "enrollments__class_section__section",
             "enrollments__class_section__academic_year",
+            active_enrollments_prefetch,
         )
         user = self.request.user
         if not user or not user.is_authenticated:

@@ -119,9 +119,21 @@ class StudentListSerializer(serializers.ModelSerializer):
         ]
 
     def get_current_class_section(self, obj):
-        enrollment = (
-            obj.enrollments.filter(status="active").select_related("class_section__school_class", "class_section__section", "class_section__academic_year").order_by("-class_section__academic_year__start_date").first()
-        )
+        # Prefer the prefetched, already-filtered/ordered list attached by
+        # StudentViewSet.get_queryset() (see its Prefetch(to_attr=...) —
+        # zero extra queries). Fall back to the original per-row query
+        # only if this serializer is ever used against a queryset that
+        # didn't apply that prefetch, so it stays correct either way.
+        active_enrollments = getattr(obj, "active_enrollments_by_recency", None)
+        if active_enrollments is not None:
+            enrollment = active_enrollments[0] if active_enrollments else None
+        else:
+            enrollment = (
+                obj.enrollments.filter(status="active")
+                .select_related("class_section__school_class", "class_section__section", "class_section__academic_year")
+                .order_by("-class_section__academic_year__start_date")
+                .first()
+            )
         if not enrollment:
             return None
         cs = enrollment.class_section
