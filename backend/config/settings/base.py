@@ -95,8 +95,26 @@ ASGI_APPLICATION = "config.asgi.application"
 # DATABASE_URL is required and always supplied via docker-compose / deployment
 # env vars. See dev.py for the one documented local-sandbox exception.
 # ---------------------------------------------------------------------------
+def _with_connect_timeout(db_config, seconds):
+    """
+    Give Postgres connections a bounded connect timeout. Without one, an
+    unreachable/black-holed database makes every request that touches it
+    (login, health check) wait on the OS TCP timeout (minutes), and with
+    gunicorn's single sync worker + 30s default timeout that blocks the
+    whole API and gets the worker killed. Only applied to Postgres engines
+    (SQLite, used by local tooling, rejects this option), and an explicit
+    connect_timeout in DATABASE_URL's query string still wins.
+    """
+    if "postgresql" in db_config.get("ENGINE", ""):
+        db_config.setdefault("OPTIONS", {}).setdefault("connect_timeout", seconds)
+    return db_config
+
+
 DATABASES = {
-    "default": env.db("DATABASE_URL", default="postgres://kathwada:kathwada@localhost:5432/kathwada"),
+    "default": _with_connect_timeout(
+        env.db("DATABASE_URL", default="postgres://kathwada:kathwada@localhost:5432/kathwada"),
+        env.int("DATABASE_CONNECT_TIMEOUT", default=10),
+    ),
 }
 
 # ---------------------------------------------------------------------------
