@@ -12,4 +12,5 @@ urlpatterns = [
     path("", include("apps.marks.urls")),
     path("", include("apps.fees.urls")),
     path("", include("apps.library.urls")),
+    path("assistant/", include("apps.assistant.urls")),
 ]

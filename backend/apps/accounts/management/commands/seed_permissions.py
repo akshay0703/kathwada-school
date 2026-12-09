@@ -23,6 +23,7 @@ MODULES = {
     "audit_logs": "Audit Logs",
     "users": "Users & Role Management",
     "website_cms": "Public Website Content",
+    "ai_assistant": "AI Assistant",
 }
 
 V, C, E, D, P, X = (
@@ -101,6 +102,11 @@ MATRIX = {
     },
     "website_cms": {
         "Admin": [V, C, E, D, P, X], "Principal": [V, E, P], "Teacher": [], "Staff": [], "Student": [], "Parent": [],
+    },
+    # Admin-only by design. V = use the assistant (preview); C is reserved for the
+    # future confirm step. Every other role gets zero rows.
+    "ai_assistant": {
+        "Admin": [V, C], "Principal": [], "Teacher": [], "Staff": [], "Student": [], "Parent": [],
     },
 }
 
