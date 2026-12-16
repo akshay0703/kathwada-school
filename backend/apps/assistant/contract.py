@@ -12,3 +12,4 @@ STATUS_CLARIFICATION = "clarification"  # (later stage) the Admin must answer a 
 STATUS_UNSUPPORTED = "unsupported"  # (later stage) outside classes/sections/subjects
 
 MAX_MESSAGE_LENGTH = 500
+MAX_INTENT_JSON_LENGTH = 2000
